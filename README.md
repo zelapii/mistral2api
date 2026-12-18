@@ -55,6 +55,16 @@ device token.
 - **OpenAI-compatible surface** - `POST /v1/chat/completions` (streaming SSE and
   non-streaming) and `GET /v1/models`. Works with the official OpenAI SDKs via
   `base_url=http://127.0.0.1:18611/v1`.
+- **Fast and think modes** - `reasoning_effort` / `thinking` / `X-Mistral-Reasoning`
+  toggle Le Chat's reasoning feature, and the reasoning text is captured as
+  `reasoning_content` alongside the answer.
+- **Tool calling** - OpenAI `tools` / `tool_choice` are accepted; the model's call blocks
+  are parsed and returned as standard `tool_calls` (best-effort on the web path, see below).
+- **File attachments** - inline files in chat messages (`file` / `input_file` parts and
+  data-URI `image_url`) are uploaded to Le Chat storage and attached to the message.
+- **Image generation** - `POST /v1/images/generations` generates images through Le Chat and
+  returns them as `url` (or `b64_json`); images generated inside a chat are returned as
+  markdown `![image](url)`.
 - **Multi-account pool** - every generation leases one account; different accounts run in
   parallel. Selection is least-recently-used and skips disabled, cooling-down and
   unusable accounts.
@@ -298,15 +308,58 @@ Accepts the OpenAI chat body (`model`, `messages`, `stream`, `max_tokens`,
 `temperature`, `stream_options.include_usage`, ...). Unknown fields such as `tools` are
 ignored rather than rejected.
 
-Extra request headers:
+Extra request fields and headers:
 
-| Header | Meaning |
+| Field / header | Meaning |
 | --- | --- |
 | `X-Mistral-Chat-Id: <id>` | Continue an existing Le Chat conversation (web accounts) |
-| `X-Mistral-Reasoning: 1` | Enable the reasoning feature |
+| `reasoning_effort: "low" \| "medium" \| "high"` | Think mode (`beta-reasoning`); `"none"` or omitted = fast mode |
+| `thinking: true` | Same as `reasoning_effort` (extension field) |
+| `X-Mistral-Reasoning: 1` | Think mode as a header |
 | `X-Mistral-Websearch: 1` | Enable web search |
 
+Reasoning output is returned as `reasoning_content` in the message (non-stream)
+and in the stream deltas; the final answer stays in `content`.
+
+### File attachments
+
+Send files inline in the message content as data URIs (no remote fetching, by design):
+
+```json
+{"model": "mistral-large-latest",
+ "messages": [{"role": "user", "content": [
+   {"type": "text", "text": "Summarize this document"},
+   {"type": "file", "file": {"filename": "report.pdf",
+    "file_data": "data:application/pdf;base64,JVBERi0xLjQK..."}}
+ ]}]}
+```
+
+Supported parts: `file` (`filename` + `file_data`), `input_file` (`filename` +
+`file_data`/`file_url`) and data-URI `image_url`. Limits: 3 files, 20 MB each, 30 MB
+total. Attachments need a `web` account and the browser transport; the MIME type decides
+the Le Chat category (image, audio, spreadsheet, text, document).
+
 Streaming returns standard OpenAI chunks terminated by `data: [DONE]`.
+
+### `POST /v1/images/generations`
+
+```bash
+curl http://127.0.0.1:18611/v1/images/generations \
+  -H "x-api-key: $MISTRAL2API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"prompt": "a red apple on a wooden table", "size": "1024x1024",
+       "response_format": "url"}'
+```
+
+Returns the OpenAI images shape:
+
+```json
+{"created": 1797000000, "data": [{"url": "https://..."}]}
+```
+
+`n` (1-4), `size` (a matching aspect-ratio hint is added to the prompt) and
+`response_format` (`url` default, `b64_json` downloads the image) are supported.
+Generated images inside normal chat replies appear as `![image](url)` markdown.
 
 ### Admin API
 
@@ -392,7 +445,7 @@ your accounts and browser profile across restarts.
 
 ## Limits and known issues
 
-- Text chat only (no file attachments, images or video generation yet).
+- Text chat, inline file attachments and image generation (no video generation yet).
 - `web` accounts need a Chromium/Chrome installation.
 - The web app returns no token counts, so `usage` is zero unless
   `MISTRAL2API_ESTIMATE_USAGE=1`.

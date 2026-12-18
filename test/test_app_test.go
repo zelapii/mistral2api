@@ -19,6 +19,7 @@ type fakeUpstream struct {
 	events    []Event
 	firstErr  error
 	alwaysErr error
+	last      UpstreamRequest
 }
 
 func (f *fakeUpstream) Validate(ctx context.Context, acc *Account) error { return nil }
@@ -26,6 +27,7 @@ func (f *fakeUpstream) Validate(ctx context.Context, acc *Account) error { retur
 func (f *fakeUpstream) ChatStream(ctx context.Context, acc *Account, req UpstreamRequest, emit func(Event) error) error {
 	f.mu.Lock()
 	f.calls++
+	f.last = req
 	n := f.calls
 	f.mu.Unlock()
 	if n == 1 && f.firstErr != nil {

@@ -335,6 +335,9 @@ func (c *Client) validateOIDC(ctx context.Context, acc *Account) error {
 }
 
 func (c *Client) chatStreamOIDC(ctx context.Context, acc *Account, req UpstreamRequest, emit func(Event) error) error {
+	if len(req.Files) > 0 {
+		return errUpstream(0, "file upload is not supported for oidc accounts")
+	}
 	t, err := c.oidcBundle(ctx, acc)
 	if err != nil {
 		return err

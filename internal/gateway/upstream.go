@@ -29,6 +29,7 @@ type UpstreamRequest struct {
 	Model    string
 	ChatID   string
 	Features []string
+	Files    []InlineFile
 }
 
 type Upstream interface {
@@ -280,6 +281,9 @@ func (c *Client) ChatStream(ctx context.Context, acc *Account, req UpstreamReque
 	if c.Browser != nil {
 		return c.chatStreamBrowser(ctx, acc, req, emit)
 	}
+	if len(req.Files) > 0 {
+		return errUpstream(0, "file upload requires the browser transport (Chromium)")
+	}
 	chatID := req.ChatID
 	mode := "append"
 	if chatID == "" {
@@ -348,6 +352,11 @@ func handleStreamLine(line string, st *streamState, emit func(Event) error) erro
 		return nil
 	}
 	switch code {
+	case 7:
+		if u := imageURLFrom(val); u != "" && !st.imageSeen[u] {
+			st.imageSeen[u] = true
+			return emit(Event{Kind: "image", Text: u})
+		}
 	case 0:
 		if text, ok := val.(string); ok && text != "" {
 			st.lastContent += text
@@ -383,11 +392,56 @@ type streamState struct {
 	messages      map[string]map[string]any
 	lastContent   string
 	lastReasoning string
+	imageSeen     map[string]bool
 	chatID        string
 }
 
 func newStreamState(chatID string) *streamState {
-	return &streamState{messages: map[string]map[string]any{}, chatID: chatID}
+	return &streamState{messages: map[string]map[string]any{}, imageSeen: map[string]bool{}, chatID: chatID}
+}
+
+// imageURLFrom reads an image URL out of a direct stream part.
+func imageURLFrom(v any) string {
+	switch n := v.(type) {
+	case string:
+		if strings.HasPrefix(n, "http") || strings.HasPrefix(n, "data:image") {
+			return n
+		}
+	case map[string]any:
+		for _, k := range []string{"url", "imageUrl", "image_url", "src"} {
+			if s, ok := n[k].(string); ok && s != "" {
+				return s
+			}
+			if m, ok := n[k].(map[string]any); ok {
+				if s, ok := m["url"].(string); ok && s != "" {
+					return s
+				}
+			}
+		}
+	}
+	return ""
+}
+
+// ExtractImages returns the image URLs carried by a patched message.
+func ExtractImages(msg map[string]any) []string {
+	chunks, ok := msg["contentChunks"].([]any)
+	if !ok {
+		return nil
+	}
+	var out []string
+	for _, ch := range chunks {
+		m, ok := ch.(map[string]any)
+		if !ok {
+			continue
+		}
+		switch m["type"] {
+		case "image_url", "image", "output_image":
+			if u := imageURLFrom(m); u != "" {
+				out = append(out, u)
+			}
+		}
+	}
+	return out
 }
 
 func (s *streamState) advance(last *string, full, kind string, emit func(Event) error) error {
@@ -459,6 +513,15 @@ func (s *streamState) handleStateUpdate(val any, emit func(Event) error) error {
 		reasoning := ExtractReasoning(msg)
 		if err := s.advance(&s.lastReasoning, reasoning, "reasoning", emit); err != nil {
 			return err
+		}
+		for _, u := range ExtractImages(msg) {
+			if s.imageSeen[u] {
+				continue
+			}
+			s.imageSeen[u] = true
+			if err := emit(Event{Kind: "image", Text: u, ChatID: s.chatID}); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

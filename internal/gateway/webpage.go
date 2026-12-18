@@ -110,11 +110,50 @@ func (c *Client) buildBrowserChatJS(req UpstreamRequest) string {
 	featuresJSON, _ := json.Marshal(req.Features)
 	callbacksJSON, _ := json.Marshal(supportedTaskCallbacks)
 	tzJSON, _ := json.Marshal(timezoneOffset())
+	filesJSON, _ := json.Marshal(toJSFiles(req.Files))
 	return fmt.Sprintf(`(async () => {
   window.__m2a = {lines: [], done: false, error: null, chatId: null};
   const st = window.__m2a;
-  const text = %s, model = %s, preset = %s, features = %s, callbacks = %s;
+  const text = %s, model = %s, preset = %s, features = %s, callbacks = %s, filesIn = %s;
   const push = (l) => st.lines.push(l);
+  const b64 = (s) => Uint8Array.from(atob(s), (ch) => ch.charCodeAt(0));
+  const findKey = (v, key) => {
+    if (v == null || typeof v !== 'object') return null;
+    if (Array.isArray(v[key]) && v[key].length) return v[key];
+    for (const k of Object.keys(v)) { const x = findKey(v[k], key); if (x) return x; }
+    return null;
+  };
+  const messageFiles = [];
+  for (const f of filesIn) {
+    let url = null;
+    try {
+      const r = await fetch('/api/trpc/file.uploadFile?batch=1', {
+        method: 'POST',
+        headers: {'content-type': 'application/json', 'x-trpc-source': 'nextjs-react'},
+        body: JSON.stringify({0: {json: {type: f.type, count: 1, includeReadUrl: true}}})
+      });
+      if (r.ok) {
+        const j = await r.json();
+        const urls = findKey(j, 'uploadURLs');
+        if (urls && urls[0]) {
+          const put = await fetch(urls[0], {method: 'PUT', headers: {'content-type': f.mime, 'x-ms-blob-type': 'BlockBlob'}, body: b64(f.data)});
+          if (put.ok) url = urls[0];
+        }
+      }
+    } catch (e) {}
+    if (!url) {
+      try {
+        const fd = new FormData();
+        fd.append('file', new Blob([b64(f.data)], {type: f.mime}), f.name);
+        fd.append('type', f.type);
+        const r = await fetch('/api/file', {method: 'POST', body: fd});
+        const j = await r.json();
+        if (j && j.url) url = j.url;
+      } catch (e) {}
+    }
+    if (!url) { st.error = 'file upload failed: ' + f.name; st.done = true; return; }
+    messageFiles.push({type: f.type, url, name: f.name});
+  }
   const find = (v) => {
     if (v == null) return null;
     if (typeof v === 'object') {
@@ -129,7 +168,7 @@ func (c *Client) buildBrowserChatJS(req UpstreamRequest) string {
     if (!chatId) {
       const r = await fetch('/api/trpc/message.newChat?batch=1', {
         method: 'POST', headers: {'content-type': 'application/json'},
-        body: JSON.stringify({0: {json: {content: text, files: [], features, integrations: [], libraries: [], projectId: null, productType: 'work'}}})
+        body: JSON.stringify({0: {json: {content: text, files: messageFiles, features, integrations: [], libraries: [], projectId: null, productType: 'work'}}})
       });
       const j = await r.json();
       chatId = find(j); mode = 'start';
@@ -137,7 +176,7 @@ func (c *Client) buildBrowserChatJS(req UpstreamRequest) string {
     }
     st.chatId = chatId;
     const body = {chatId, mode, model, boostMode: false,
-      messageInput: [{type: 'text', text}], messageFiles: [], messageId: crypto.randomUUID(),
+      messageInput: [{type: 'text', text}], messageFiles, messageId: crypto.randomUUID(),
       features, libraries: [], integrations: [],
       clientPromptData: {currentDate: new Date().toISOString().slice(0, 10), userTimezone: %s},
       stableAnonymousIdentifier: crypto.randomUUID(),
@@ -157,7 +196,7 @@ func (c *Client) buildBrowserChatJS(req UpstreamRequest) string {
     if (buf.trim()) push(buf);
     st.done = true;
   } catch (e) { st.error = String(e); st.done = true; }
-})()`, promptJSON, modelJSON, chatIDJSON, featuresJSON, callbacksJSON, tzJSON)
+})()`, promptJSON, modelJSON, chatIDJSON, featuresJSON, callbacksJSON, filesJSON, tzJSON)
 }
 
 func timezoneOffset() string {

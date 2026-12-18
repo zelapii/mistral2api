@@ -3,9 +3,11 @@ package gateway
 import (
 	"archive/zip"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log"
 	"net/http"
@@ -58,6 +60,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /readyz", s.handleReady)
 	s.mux.HandleFunc("GET /v1/models", s.requireKey(s.handleModels))
 	s.mux.HandleFunc("POST /v1/chat/completions", s.requireKey(s.handleChat))
+	s.mux.HandleFunc("POST /v1/images/generations", s.requireKey(s.handleImages))
 
 	s.mux.HandleFunc("GET /admin", s.handleAdminPage)
 	s.mux.HandleFunc("GET /admin/", s.handleAdminPage)
@@ -157,20 +160,27 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"object": "list", "data": data})
 }
 
-type chatMessage struct {
-	Role    string          `json:"role"`
-	Content json.RawMessage `json:"content"`
+type ChatMessage struct {
+	Role       string          `json:"role"`
+	Content    json.RawMessage `json:"content"`
+	Name       string          `json:"name,omitempty"`
+	ToolCallID string          `json:"tool_call_id,omitempty"`
+	ToolCalls  json.RawMessage `json:"tool_calls,omitempty"`
 }
 
 type chatRequest struct {
 	Model         string        `json:"model"`
-	Messages      []chatMessage `json:"messages"`
+	Messages      []ChatMessage `json:"messages"`
 	Stream        bool          `json:"stream"`
 	MaxTokens     int           `json:"max_tokens"`
 	Temperature   *float64      `json:"temperature"`
 	StreamOptions *struct {
 		IncludeUsage bool `json:"include_usage"`
 	} `json:"stream_options"`
+	Tools           []ToolDef       `json:"tools"`
+	ToolChoice      json.RawMessage `json:"tool_choice"`
+	ReasoningEffort string          `json:"reasoning_effort"`
+	Thinking        *bool           `json:"thinking"`
 }
 
 func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
@@ -184,9 +194,21 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusBadRequest, "", "messages is required")
 		return
 	}
-	msgs := make([]PromptMessage, 0, len(req.Messages))
+	msgs := make([]PromptMessage, 0, len(req.Messages)+1)
 	for _, m := range req.Messages {
-		msgs = append(msgs, PromptMessage{Role: m.Role, Content: ContentText(m.Content)})
+		text := ChatMessageText(m)
+		if text == "" && m.Role != "assistant" {
+			continue
+		}
+		msgs = append(msgs, PromptMessage{Role: m.Role, Content: text})
+	}
+	if instr := ToolInstructions(req.Tools, req.ToolChoice); instr != "" {
+		msgs = append([]PromptMessage{{Role: "system", Content: instr}}, msgs...)
+	}
+	files, err := ExtractFiles(req.Messages)
+	if err != nil {
+		writeAPIError(w, http.StatusBadRequest, "", "invalid file attachment: "+err.Error())
+		return
 	}
 	prompt := BuildPrompt(msgs)
 	model := ResolveModel(req.Model)
@@ -196,8 +218,12 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		Messages: msgs,
 		Model:    model,
 		ChatID:   r.Header.Get("X-Mistral-Chat-Id"),
+		Files:    files,
 	}
-	if r.Header.Get("X-Mistral-Reasoning") == "1" {
+	wantThink := r.Header.Get("X-Mistral-Reasoning") == "1" ||
+		(req.ReasoningEffort != "" && req.ReasoningEffort != "none") ||
+		(req.Thinking != nil && *req.Thinking)
+	if wantThink {
 		upReq.Features = append(upReq.Features, "beta-reasoning")
 	}
 	if r.Header.Get("X-Mistral-Websearch") == "1" {
@@ -223,7 +249,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if req.Stream {
-			started, err := s.streamAttempt(w, r, acc, upReq, model, includeUsage)
+			started, err := s.streamAttempt(w, r, acc, upReq, model, includeUsage, req.Tools)
 			release()
 			if err == nil {
 				return
@@ -238,10 +264,11 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 			}
 			continue
 		}
-		text, err := s.completeAttempt(r.Context(), acc, upReq)
+		res, err := s.completeAttempt(r.Context(), acc, upReq)
 		release()
 		if err == nil {
-			s.writeCompletion(w, model, text, prompt)
+			text := res.Text + ImageMarkdown(res.Images)
+			s.writeCompletion(w, model, text, res.Reasoning, prompt, req.Tools)
 			return
 		}
 		lastErr = err
@@ -297,19 +324,192 @@ func (s *Server) writeAcquireError(w http.ResponseWriter, r *http.Request, err, 
 	writeAPIError(w, http.StatusServiceUnavailable, "", err.Error())
 }
 
-func (s *Server) completeAttempt(ctx context.Context, acc *Account, upReq UpstreamRequest) (string, error) {
+type genResult struct {
+	Text      string
+	Reasoning string
+	Images    []string
+}
+
+// ImageMarkdown renders generated images the way the Le Chat web app copies
+// them into text.
+func ImageMarkdown(images []string) string {
+	if len(images) == 0 {
+		return ""
+	}
 	var b strings.Builder
+	for _, u := range images {
+		b.WriteString("\n\n![image](")
+		b.WriteString(u)
+		b.WriteString(")")
+	}
+	return b.String()
+}
+
+func (s *Server) completeAttempt(ctx context.Context, acc *Account, upReq UpstreamRequest) (genResult, error) {
+	var res genResult
+	var text, reasoning strings.Builder
 	err := s.client.ChatStream(ctx, acc, upReq, func(ev Event) error {
-		if ev.Kind == "delta" {
-			b.WriteString(ev.Text)
+		switch ev.Kind {
+		case "delta":
+			text.WriteString(ev.Text)
+		case "reasoning":
+			reasoning.WriteString(ev.Text)
+		case "image":
+			res.Images = append(res.Images, ev.Text)
 		}
 		return nil
 	})
-	return b.String(), err
+	res.Text, res.Reasoning = text.String(), reasoning.String()
+	return res, err
 }
 
-func (s *Server) writeCompletion(w http.ResponseWriter, model, text, prompt string) {
+type imagesRequest struct {
+	Prompt         string `json:"prompt"`
+	Model          string `json:"model"`
+	N              int    `json:"n"`
+	Size           string `json:"size"`
+	ResponseFormat string `json:"response_format"`
+}
+
+func imageSizeHint(size string) string {
+	switch size {
+	case "1024x1024", "512x512", "256x256":
+		return " Use a 1:1 square aspect ratio."
+	case "1792x1024", "1344x768":
+		return " Use a 16:9 landscape aspect ratio."
+	case "1024x1792", "768x1344":
+		return " Use a 9:16 portrait aspect ratio."
+	}
+	var w, h int
+	if _, err := fmt.Sscanf(size, "%dx%d", &w, &h); err == nil && w > 0 && h > 0 {
+		switch {
+		case w == h:
+			return " Use a 1:1 square aspect ratio."
+		case w > h:
+			return " Use a landscape aspect ratio."
+		default:
+			return " Use a portrait aspect ratio."
+		}
+	}
+	return ""
+}
+
+func (s *Server) handleImages(w http.ResponseWriter, r *http.Request) {
+	var req imagesRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<20)).Decode(&req); err != nil {
+		writeAPIError(w, http.StatusBadRequest, "", "invalid JSON body: "+err.Error())
+		return
+	}
+	if strings.TrimSpace(req.Prompt) == "" {
+		writeAPIError(w, http.StatusBadRequest, "", "prompt is required")
+		return
+	}
+	n := req.N
+	if n < 1 {
+		n = 1
+	}
+	if n > 4 {
+		n = 4
+	}
+	prompt := "Create an image: " + req.Prompt + "." + imageSizeHint(req.Size) +
+		" Use the image generation tool and return the generated image."
+	upReq := UpstreamRequest{Prompt: prompt, Model: ResolveModel(req.Model)}
+
+	select {
+	case s.sem <- struct{}{}:
+		defer func() { <-s.sem }()
+	case <-r.Context().Done():
+		return
+	}
+
+	exclude := map[string]bool{}
+	var lastErr error
+	for attempt := 0; attempt < 3; attempt++ {
+		acc, release, err := s.pool.Acquire(r.Context(), exclude)
+		if err != nil {
+			s.writeAcquireError(w, r, err, lastErr)
+			return
+		}
+		res, err := s.completeAttempt(r.Context(), acc, upReq)
+		release()
+		if err == nil {
+			images := res.Images
+			if len(images) == 0 {
+				writeAPIError(w, http.StatusBadGateway, "",
+					"the model did not generate an image: "+truncate(res.Text, 300))
+				return
+			}
+			if len(images) > n {
+				images = images[:n]
+			}
+			data := make([]map[string]any, 0, len(images))
+			for _, u := range images {
+				if req.ResponseFormat == "b64_json" {
+					if b64, err := fetchAsBase64(r.Context(), u, acc); err == nil {
+						data = append(data, map[string]any{"b64_json": b64})
+						continue
+					}
+				}
+				data = append(data, map[string]any{"url": u})
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"created": time.Now().Unix(), "data": data})
+			return
+		}
+		lastErr = err
+		if !s.classify(acc, err, exclude) {
+			writeAPIError(w, http.StatusBadGateway, "", err.Error())
+			return
+		}
+	}
+	s.writeAcquireError(w, r, ErrNoAccount, lastErr)
+}
+
+// fetchAsBase64 downloads a generated image so it can be returned inline.
+func fetchAsBase64(ctx context.Context, imageURL string, acc *Account) (string, error) {
+	cl, err := http.DefaultClient, error(nil)
+	if acc != nil {
+		tr, terr := transportFor(acc.Proxy)
+		if terr == nil {
+			cl = &http.Client{Transport: tr, Timeout: 60 * time.Second}
+		}
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, imageURL, nil)
+	if err != nil {
+		return "", err
+	}
+	resp, err := cl.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 30<<20))
+	if err != nil {
+		return "", err
+	}
+	return base64.StdEncoding.EncodeToString(data), nil
+}
+
+func (s *Server) writeCompletion(w http.ResponseWriter, model, text, reasoning, prompt string, tools []ToolDef) {
 	usage := s.usage(prompt, text)
+	message := map[string]any{"role": "assistant", "content": text}
+	if reasoning != "" {
+		message["reasoning_content"] = reasoning
+	}
+	finish := "stop"
+	if len(tools) > 0 {
+		if calls, remaining := ParseToolCalls(text); len(calls) > 0 {
+			message["tool_calls"] = calls
+			if remaining != "" {
+				message["content"] = remaining
+			} else {
+				message["content"] = nil
+			}
+			finish = "tool_calls"
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"id":      "chatcmpl-" + randHex(8),
 		"object":  "chat.completion",
@@ -317,11 +517,53 @@ func (s *Server) writeCompletion(w http.ResponseWriter, model, text, prompt stri
 		"model":   model,
 		"choices": []any{map[string]any{
 			"index":         0,
-			"message":       map[string]any{"role": "assistant", "content": text},
-			"finish_reason": "stop",
+			"message":       message,
+			"finish_reason": finish,
 		}},
 		"usage": usage,
 	})
+}
+
+// ChatMessageText flattens one OpenAI message, including tool results and
+// assistant tool calls, into the text sent upstream.
+func ChatMessageText(m ChatMessage) string {
+	text := ContentText(m.Content)
+	switch m.Role {
+	case "tool":
+		label := "[Tool result]"
+		if m.Name != "" {
+			label = "[Tool result: " + m.Name + "]"
+		}
+		return label + "\n" + text
+	case "assistant":
+		if rendered := renderToolCalls(m.ToolCalls); rendered != "" {
+			if text != "" {
+				return text + "\n" + rendered
+			}
+			return rendered
+		}
+	}
+	return text
+}
+
+func renderToolCalls(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var calls []struct {
+		Function struct {
+			Name      string `json:"name"`
+			Arguments string `json:"arguments"`
+		} `json:"function"`
+	}
+	if json.Unmarshal(raw, &calls) != nil {
+		return ""
+	}
+	var parts []string
+	for _, call := range calls {
+		parts = append(parts, fmt.Sprintf("[Called tool %s(%s)]", call.Function.Name, call.Function.Arguments))
+	}
+	return strings.Join(parts, "\n")
 }
 
 func (s *Server) usage(prompt, completion string) map[string]any {
@@ -332,7 +574,7 @@ func (s *Server) usage(prompt, completion string) map[string]any {
 	return map[string]any{"prompt_tokens": p, "completion_tokens": c, "total_tokens": p + c}
 }
 
-func (s *Server) streamAttempt(w http.ResponseWriter, r *http.Request, acc *Account, upReq UpstreamRequest, model string, includeUsage bool) (bool, error) {
+func (s *Server) streamAttempt(w http.ResponseWriter, r *http.Request, acc *Account, upReq UpstreamRequest, model string, includeUsage bool, tools []ToolDef) (bool, error) {
 	flusher, _ := w.(http.Flusher)
 	id := "chatcmpl-" + randHex(8)
 	created := time.Now().Unix()
@@ -361,15 +603,45 @@ func (s *Server) streamAttempt(w http.ResponseWriter, r *http.Request, acc *Acco
 		writeChunk(map[string]any{"role": "assistant", "content": ""}, nil)
 	}
 
+	var tp *ToolStreamParser
+	if len(tools) > 0 {
+		tp = NewToolStreamParser()
+	}
+	toolIndex := 0
+	emitText := func(txt string) {
+		if txt == "" {
+			return
+		}
+		start()
+		full.WriteString(txt)
+		writeChunk(map[string]any{"content": txt}, nil)
+	}
+	emitCalls := func(calls []ToolCall) {
+		for _, call := range calls {
+			start()
+			writeChunk(map[string]any{"tool_calls": []any{map[string]any{
+				"index": toolIndex, "id": call.ID, "type": "function",
+				"function": map[string]any{"name": call.Function.Name, "arguments": call.Function.Arguments},
+			}}}, nil)
+			toolIndex++
+		}
+	}
+
 	err := s.client.ChatStream(r.Context(), acc, upReq, func(ev Event) error {
 		switch ev.Kind {
 		case "delta":
-			start()
-			full.WriteString(ev.Text)
-			writeChunk(map[string]any{"content": ev.Text}, nil)
+			if tp != nil {
+				txt, calls := tp.Feed(ev.Text)
+				emitText(txt)
+				emitCalls(calls)
+			} else {
+				emitText(ev.Text)
+			}
 		case "reasoning":
 			start()
 			writeChunk(map[string]any{"reasoning_content": ev.Text}, nil)
+		case "image":
+			emitText(ImageMarkdown([]string{ev.Text}))
 		}
 		if flusher != nil {
 			flusher.Flush()
@@ -389,8 +661,17 @@ func (s *Server) streamAttempt(w http.ResponseWriter, r *http.Request, acc *Acco
 		}
 		return started, err
 	}
+	if tp != nil {
+		txt, calls := tp.Flush()
+		emitText(txt)
+		emitCalls(calls)
+	}
+	finish := any("stop")
+	if toolIndex > 0 {
+		finish = "tool_calls"
+	}
 	start()
-	writeChunk(map[string]any{}, "stop")
+	writeChunk(map[string]any{}, finish)
 	if includeUsage {
 		usage := s.usage(upReq.Prompt, full.String())
 		payload := map[string]any{
