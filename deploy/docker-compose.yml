@@ -1,0 +1,14 @@
+services:
+  mistral2api:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    image: mistral2api:latest
+    ports:
+      - "18611:18611"
+    env_file:
+      - ../.env
+    volumes:
+      - ../data:/app/data
+    shm_size: "1gb"
+    restart: unless-stopped

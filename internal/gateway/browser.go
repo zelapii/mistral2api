@@ -1,4 +1,4 @@
-package mistral2api
+package gateway
 
 import (
 	"encoding/json"
@@ -83,6 +83,7 @@ func (b *Browser) startLocked() error {
 		args = args[1:]
 	}
 	cmd := exec.Command(b.cfg.Chromium, args...)
+	setProcessGroup(cmd)
 	logPath := filepath.Join(b.cfg.DataDir, "chromium.log")
 	logFile, _ := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	if logFile != nil {
@@ -106,7 +107,7 @@ func (b *Browser) startLocked() error {
 		}
 		time.Sleep(1 * time.Second)
 	}
-	_ = cmd.Process.Kill()
+	killProcessTree(cmd)
 	return fmt.Errorf("Chromium did not expose CDP on port %d within 90s (see %s)", port, logPath)
 }
 
@@ -117,9 +118,8 @@ func (b *Browser) Stop() {
 		b.root.Close()
 		b.root = nil
 	}
-	if b.proc != nil && b.proc.Process != nil {
-		_ = b.proc.Process.Kill()
-		_, _ = b.proc.Process.Wait()
+	if b.proc != nil {
+		killProcessTree(b.proc)
 		b.proc = nil
 	}
 	if b.logger != nil {

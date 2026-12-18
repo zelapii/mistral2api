@@ -5,7 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	. "mistral2api"
+	. "mistral2api/internal/gateway"
 	"net/http"
 	"net/http/httptest"
 	"strings"

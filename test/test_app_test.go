@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
-	. "mistral2api"
+	. "mistral2api/internal/gateway"
 	"net/http"
 	"net/http/httptest"
 	"strings"

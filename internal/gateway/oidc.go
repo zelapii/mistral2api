@@ -1,4 +1,4 @@
-package mistral2api
+package gateway
 
 import (
 	"bufio"

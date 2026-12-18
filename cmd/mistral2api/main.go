@@ -1,7 +1,7 @@
 package main
 
-import "mistral2api"
+import "mistral2api/internal/gateway"
 
 func main() {
-	mistral2api.Run()
+	gateway.Run()
 }

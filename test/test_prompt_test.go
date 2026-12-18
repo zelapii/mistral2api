@@ -2,7 +2,7 @@ package test
 
 import (
 	"encoding/json"
-	. "mistral2api"
+	. "mistral2api/internal/gateway"
 	"testing"
 )
 

@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	. "mistral2api"
+	. "mistral2api/internal/gateway"
 )
 
 func findChromium() string {

@@ -3,7 +3,7 @@ package test
 import (
 	"context"
 	"fmt"
-	. "mistral2api"
+	. "mistral2api/internal/gateway"
 	"net/http"
 	"net/http/httptest"
 	"strings"
