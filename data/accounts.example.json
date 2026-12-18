@@ -1,0 +1,45 @@
+[
+  {
+    "id": "example01",
+    "label": "main-account",
+    "type": "web",
+    "cookies": {
+      "ory_session_xxxxxxxx": "<redacted>",
+      "csrftoken": "<redacted>"
+    },
+    "enabled": true,
+    "created_at": 1766000000,
+    "last_used": 0,
+    "use_count": 0,
+    "ok": null,
+    "note": "",
+    "cooldown_until": 0,
+    "cooldown_reason": "",
+    "checked_at": 0,
+    "proxy": null
+  },
+  {
+    "id": "example02",
+    "label": "me@example.com",
+    "type": "oidc",
+    "cookies": {},
+    "tokens": {
+      "access_token": "<redacted>",
+      "refresh_token": "<redacted>",
+      "expires_at": 1766003600,
+      "scope": "openid offline_access email profile",
+      "issuer": "https://auth.mistral.ai",
+      "client_id": "829da7e7-628f-4795-829a-8cca609c76d4"
+    },
+    "enabled": true,
+    "created_at": 1766000000,
+    "last_used": 0,
+    "use_count": 0,
+    "ok": true,
+    "note": "",
+    "cooldown_until": 0,
+    "cooldown_reason": "",
+    "checked_at": 0,
+    "proxy": null
+  }
+]

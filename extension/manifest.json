@@ -1,0 +1,17 @@
+{
+  "manifest_version": 3,
+  "name": "mistral2api cookie importer",
+  "version": "1.0.0",
+  "description": "Send your chat.mistral.ai session cookies to a mistral2api gateway with one click.",
+  "permissions": ["cookies", "storage"],
+  "host_permissions": [
+    "https://chat.mistral.ai/*",
+    "https://*.mistral.ai/*",
+    "http://*/*",
+    "https://*/*"
+  ],
+  "action": {
+    "default_title": "Import Mistral cookies",
+    "default_popup": "popup.html"
+  }
+}

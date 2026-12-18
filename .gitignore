@@ -1,0 +1,6 @@
+/mistral2api
+/.env
+/data/*
+!/data/accounts.example.json
+*.zip
+*.log

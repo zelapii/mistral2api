@@ -1,0 +1,251 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>mistral2api console</title>
+<style>
+  :root {
+    --bg: #0e0f12; --panel: #16181d; --panel2: #1c1f26; --line: #2a2e37;
+    --text: #e6e8ec; --muted: #8b919c; --accent: #f2542d; --accent2: #ffb38a;
+    --ok: #3ecf8e; --warn: #f5b544; --bad: #ef5350;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  header { display: flex; align-items: center; gap: 12px; padding: 14px 20px; border-bottom: 1px solid var(--line); position: sticky; top: 0; background: rgba(14,15,18,.92); backdrop-filter: blur(8px); z-index: 5; }
+  header h1 { font-size: 15px; margin: 0; font-weight: 650; letter-spacing: .3px; }
+  header .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
+  header .spacer { flex: 1; }
+  main { max-width: 1100px; margin: 0 auto; padding: 20px; display: grid; gap: 16px; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px; }
+  .panel h2 { margin: 0 0 12px; font-size: 13px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); font-weight: 600; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 10px; }
+  .card { background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; padding: 12px; }
+  .card .n { font-size: 22px; font-weight: 650; font-variant-numeric: tabular-nums; }
+  .card .l { color: var(--muted); font-size: 12px; }
+  input, textarea, select { background: #0b0c0f; color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; font: inherit; width: 100%; }
+  textarea { font-family: var(--mono); font-size: 12px; resize: vertical; }
+  button { background: var(--accent); color: #fff; border: 0; border-radius: 6px; padding: 8px 14px; font: inherit; font-weight: 600; cursor: pointer; }
+  button.ghost { background: transparent; color: var(--text); border: 1px solid var(--line); font-weight: 500; }
+  button.ghost:hover { border-color: var(--muted); }
+  button.mini { padding: 3px 8px; font-size: 12px; border-radius: 5px; }
+  button:disabled { opacity: .5; cursor: default; }
+  button.danger { background: transparent; color: var(--bad); border: 1px solid var(--bad); }
+  .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .row > * { flex: 0 1 auto; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .grid3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 10px; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: 500; font-size: 12px; }
+  td.mono, .mono { font-family: var(--mono); font-size: 12px; }
+  .pill { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 11px; border: 1px solid var(--line); color: var(--muted); }
+  .pill.ok { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 40%, transparent); }
+  .pill.bad { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 40%, transparent); }
+  .pill.warn { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 40%, transparent); }
+  .muted { color: var(--muted); }
+  .hint { color: var(--muted); font-size: 12px; }
+  code { font-family: var(--mono); background: #0b0c0f; border: 1px solid var(--line); border-radius: 4px; padding: 1px 5px; font-size: 12px; }
+  .toast { position: fixed; right: 18px; bottom: 18px; background: var(--panel2); border: 1px solid var(--line); border-left: 3px solid var(--accent); padding: 10px 14px; border-radius: 8px; max-width: 420px; display: none; }
+  .empty { color: var(--muted); padding: 14px 4px; }
+  @media (max-width: 700px) { .grid2, .grid3 { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<header>
+  <span class="dot"></span>
+  <h1>mistral2api</h1>
+  <span class="muted mono" id="upstream"></span>
+  <span class="spacer"></span>
+  <input id="key" type="password" placeholder="API key" style="max-width:240px" autocomplete="off">
+  <button class="ghost" onclick="saveKey()">Save key</button>
+  <button class="ghost" onclick="refresh()">Refresh</button>
+</header>
+
+<main>
+  <section class="panel">
+    <h2>Status</h2>
+    <div class="cards" id="cards"></div>
+  </section>
+
+  <section class="panel">
+    <h2>Add account</h2>
+    <div class="grid2">
+      <div>
+        <label class="hint">Label</label>
+        <input id="label" placeholder="e.g. main-account">
+      </div>
+      <div>
+        <label class="hint">Proxy (optional)</label>
+        <input id="proxy" placeholder="http://host:port or socks5://host:port">
+      </div>
+    </div>
+    <div class="grid2" style="margin-top:10px">
+      <div>
+        <label class="hint">Proxy username</label>
+        <input id="proxyUser" autocomplete="off">
+      </div>
+      <div>
+        <label class="hint">Proxy password</label>
+        <input id="proxyPass" type="password" autocomplete="off">
+      </div>
+    </div>
+    <div style="margin-top:10px">
+      <label class="hint">Cookie header from chat.mistral.ai (DevTools &rarr; Network &rarr; Cookie)</label>
+      <textarea id="cookie" rows="3" placeholder="ory_session_xxx=...; csrftoken=..."></textarea>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <button onclick="importAccount()">Import account</button>
+      <a class="hint" id="ext" href="#" onclick="downloadExtension(event)">Download Chrome extension</a>
+      <span class="spacer"></span>
+      <span class="hint">or run <code>mistral2api --login</code> on the server for a device-token (OIDC) account</span>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2>Accounts</h2>
+    <div id="accounts"><div class="empty">No accounts yet.</div></div>
+  </section>
+</main>
+
+<div class="toast" id="toast"></div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let accounts = [];
+
+function key() { return $('key').value.trim() || localStorage.getItem('m2a_key') || ''; }
+function saveKey() { localStorage.setItem('m2a_key', $('key').value.trim()); toast('Key saved'); refresh(); }
+$('key').value = localStorage.getItem('m2a_key') || '';
+
+function toast(msg) {
+  const t = $('toast');
+  t.textContent = msg;
+  t.style.display = 'block';
+  clearTimeout(t._h);
+  t._h = setTimeout(() => (t.style.display = 'none'), 4000);
+}
+
+function esc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+function fmtTime(ts) {
+  if (!ts) return '<span class="muted">-</span>';
+  return new Date(ts * 1000).toLocaleString();
+}
+
+async function api(path, opts = {}) {
+  const headers = Object.assign({'x-api-key': key()}, opts.headers || {});
+  const res = await fetch(path, Object.assign({}, opts, {headers}));
+  let body = null;
+  try { body = await res.json(); } catch (e) {}
+  if (!res.ok) throw new Error((body && (body.error || body.detail)) || ('HTTP ' + res.status));
+  return body;
+}
+
+async function refresh() {
+  try {
+    const st = await api('/admin/status');
+    $('upstream').textContent = st.upstream || '';
+    const s = st.stats || {};
+    const cards = [
+      ['total', s.total], ['enabled', s.enabled], ['healthy', s.healthy],
+      ['cooling', s.cooling], ['error', s.error], ['no session', s.missing_session],
+    ];
+    $('cards').innerHTML = cards.map(([l, n]) =>
+      `<div class="card"><div class="n">${esc(n ?? 0)}</div><div class="l">${esc(l)}</div></div>`).join('');
+    accounts = st.accounts || [];
+    renderAccounts();
+  } catch (e) {
+    toast('Load failed: ' + e.message);
+  }
+}
+
+function statusPill(a) {
+  if (!a.enabled) return '<span class="pill">disabled</span>';
+  if (a.cooldown_until && a.cooldown_until * 1000 > Date.now())
+    return `<span class="pill warn">cooling ${Math.ceil((a.cooldown_until * 1000 - Date.now()) / 60000)}m</span>`;
+  if (a.ok === true) return '<span class="pill ok">ok</span>';
+  if (a.ok === false) return '<span class="pill bad">error</span>';
+  return '<span class="pill">unknown</span>';
+}
+
+function renderAccounts() {
+  if (!accounts.length) { $('accounts').innerHTML = '<div class="empty">No accounts yet.</div>'; return; }
+  const rows = accounts.map((a) => `
+    <tr>
+      <td>
+        <div><strong>${esc(a.label)}</strong> <span class="pill">${esc(a.type)}</span></div>
+        <div class="mono muted">${esc(a.id)}</div>
+        ${a.note ? `<div class="hint">${esc(a.note)}</div>` : ''}
+      </td>
+      <td>${statusPill(a)}</td>
+      <td>${a.has_session ? '<span class="pill ok">credential</span>' : '<span class="pill bad">no credential</span>'}
+        ${a.proxy ? `<div class="hint mono">${esc(a.proxy.server)}</div>` : ''}</td>
+      <td class="hint">${fmtTime(a.last_used)}<br>uses: ${esc(a.use_count)}</td>
+      <td>
+        <div class="row">
+          <button class="ghost mini" onclick="act('test','${a.id}')">Test</button>
+          <button class="ghost mini" onclick="act('toggle','${a.id}')">${a.enabled ? 'Disable' : 'Enable'}</button>
+          ${a.cooldown_until ? `<button class="ghost mini" onclick="act('cooldown','${a.id}')">Clear cooldown</button>` : ''}
+          <button class="danger mini" onclick="act('delete','${a.id}')">Delete</button>
+        </div>
+      </td>
+    </tr>`).join('');
+  $('accounts').innerHTML = `<table><thead><tr><th>Account</th><th>Status</th><th>Credential</th><th>Usage</th><th></th></tr></thead><tbody>${rows}</tbody></table>`;
+}
+
+async function act(kind, id) {
+  try {
+    if (kind === 'test') {
+      const r = await api(`/admin/accounts/${id}/test`, {method: 'POST'});
+      toast((r.ok ? 'OK: ' : 'Failed: ') + (r.message || ''));
+    } else if (kind === 'toggle') {
+      const a = accounts.find((x) => x.id === id);
+      await api(`/admin/accounts/${id}`, {method: 'PATCH', headers: {'content-type': 'application/json'}, body: JSON.stringify({enabled: !a.enabled})});
+    } else if (kind === 'cooldown') {
+      await api(`/admin/accounts/${id}/clear-cooldown`, {method: 'POST'});
+    } else if (kind === 'delete') {
+      if (!confirm('Delete this account?')) return;
+      await api(`/admin/accounts/${id}`, {method: 'DELETE'});
+    }
+    refresh();
+  } catch (e) { toast(e.message); }
+}
+
+function parseCookies(text) {
+  const out = {};
+  text.split(';').forEach((part) => {
+    const i = part.indexOf('=');
+    if (i > 0) out[part.slice(0, i).trim()] = part.slice(i + 1).trim();
+  });
+  return out;
+}
+
+async function importAccount() {
+  const cookie = $('cookie').value.trim();
+  if (!cookie) return toast('Paste a cookie header first');
+  const body = {label: $('label').value.trim(), cookies: parseCookies(cookie)};
+  const server = $('proxy').value.trim();
+  if (server) body.proxy = {server, username: $('proxyUser').value.trim(), password: $('proxyPass').value};
+  try {
+    const r = await api('/admin/accounts', {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify(body)});
+    toast('Imported ' + (r.accounts || []).length + ' account(s)');
+    $('cookie').value = '';
+    refresh();
+  } catch (e) { toast('Import failed: ' + e.message); }
+}
+
+function downloadExtension(ev) {
+  ev.preventDefault();
+  if (!key()) return toast('Enter the API key first');
+  window.location = '/admin/extension?key=' + encodeURIComponent(key());
+}
+
+refresh();
+setInterval(refresh, 8000);
+</script>
+</body>
+</html>

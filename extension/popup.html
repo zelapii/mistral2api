@@ -1,0 +1,32 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  body { width: 320px; margin: 0; padding: 14px; font: 13px/1.4 system-ui, sans-serif; background: #0e0f12; color: #e6e8ec; }
+  h1 { font-size: 14px; margin: 0 0 10px; }
+  label { display: block; font-size: 11px; color: #8b919c; margin: 8px 0 3px; }
+  input { width: 100%; box-sizing: border-box; background: #0b0c0f; color: #e6e8ec; border: 1px solid #2a2e37; border-radius: 6px; padding: 6px 8px; font: inherit; }
+  button { margin-top: 10px; width: 100%; border: 0; border-radius: 6px; padding: 8px; font: inherit; font-weight: 600; cursor: pointer; }
+  #import { background: #f2542d; color: #fff; }
+  #copy { background: transparent; color: #e6e8ec; border: 1px solid #2a2e37; }
+  #status { margin-top: 8px; font-size: 12px; color: #3ecf8e; min-height: 16px; }
+  #status.bad { color: #ef5350; }
+  .hint { color: #8b919c; font-size: 11px; margin-top: 8px; }
+</style>
+</head>
+<body>
+  <h1>mistral2api cookie importer</h1>
+  <label>Gateway URL</label>
+  <input id="gateway" placeholder="http://127.0.0.1:18611">
+  <label>API key</label>
+  <input id="key" type="password" placeholder="MISTRAL2API_KEY">
+  <label>Label (optional)</label>
+  <input id="label" placeholder="main-account">
+  <button id="import">Import cookies</button>
+  <button id="copy">Copy cookie header</button>
+  <div id="status"></div>
+  <div class="hint">Log in to chat.mistral.ai first. The extension reads the mistral.ai cookies (including HttpOnly) and posts them to your gateway.</div>
+  <script src="popup.js"></script>
+</body>
+</html>
